@@ -1,0 +1,949 @@
+install.packages(c("ggpubr","corrplot",
+                   "glmnet","caret","CBCgrps",
+                   "tidyverse","rms"))
+install.packages("data.table","xgboost","Matrix","caTools")
+library(corrplot) 
+library(glmnet) 
+library(caret) 
+library(CBCgrps)
+library(nortest)
+library(tidyverse)
+library(ggpubr)
+library(rms)
+library(pROC)
+library(viridis)
+data <- na.omit(data)
+head(data)
+
+ordata <- data
+colnames(data)
+data[,1:23] <- lapply(data[,1:23],as.factor)
+
+
+
+train <- data
+
+data <- as.data.frame(data)
+tab1 <-twogrps(data, gvar = "Efficacy",ShowStatistic = T)
+write.csv(tab1$Table,file="中山.csv")
+
+rocdata <- ordata
+rocdata$Efficacy <- as.factor(rocdata$Efficacy)
+reformulate(colnames(data))
+roc.list <- roc(Efficacy ~ Sex + Cough + Expectoration + NC + CT + Insomnia + 
+                  ST + Fatigue + AC + Headache + ST + 
+                  Palpitation + Anorexia + SNS + Fever + STP + 
+                  Hypertension + Diabetes + Hyperlipidemia + Smoking + Vaccination + 
+                  RI + Age + BMI + 
+                  SF_36 + sixMWT + Borg1 + Borg2 + FEV1_FVC + PSQI + 
+                  IL_6 + CRP + WBC + RBC + PLT + NEUTP + 
+                  LYMP + MONOP, data = rocdata)
+
+g.list <- ggroc(roc.list,alpha = 0.6, linetype = 1, size = 0.6)
+g.list+theme_test()
+
+auc <- sapply(roc.list,"[",9)
+auc <- as.data.frame(auc)
+auc <- t(auc)
+auc <- as.data.frame(auc)
+AUC <- arrange(auc,desc(V1),by_group=FALSE)
+write.csv(AUC,"4csv")
+
+signif(AUC$V1,digit=3) 
+AUC$X <- rownames(AUC)
+AUC$X1 <- gsub('.{4}$', '', AUC$X)
+
+ggplot(AUC, aes(x = V1, y = reorder(X1, V1),fill=V1)) +
+  geom_col(width = 0.7) +
+  scale_fill_viridis(begin = 0, end = 0.85, option = "A") +
+  labs(x = "AUC") +
+  ylab("")+
+  geom_text(aes(label = signif(AUC$V1,digit=3) ),
+            size=2.5,vjust=0.3,hjust=-0.2,color="#2878B5")+
+   scale_x_continuous(limits = c(0, 1))+
+  theme_classic()+theme(legend.position = 'none')
+  
+numdata = data%>%
+  select(where(is.numeric))
+
+
+M<-cor(numdata,method = "spearman")
+M
+write.csv(M, file = "0csv")
+
+
+testRes<-cor.mtest(numdata,conf.level = 0.95)
+testRes
+par(mfrow=c(2,3))
+
+corrplot(M,method ='circle',tl.col = "black")
+corrplot(
+  M,
+  method='color',
+  type = 'upper',
+  add = T ,
+  tl.pos = "n",
+  cl.pos = "n",
+  diag = F,
+  p.mat = testRes$p,
+  sig.level = c(0.001,0.01,0.05),
+  pch.cex = 1.5,
+  insig = 'label_sig'
+)
+
+set.seed(3464)
+trainIndex <- createDataPartition(data$diagnosis, p = .8, 
+                                  list = FALSE, 
+                                  times = 1)
+train <- data[trainIndex,]
+test  <- data[-trainIndex,]
+write.csv(train,file="train.csv")
+write.csv(test,file="test.csv")
+
+train[,1:23] <- lapply(train[,1:23],as.factor)
+test[,1:23] <- lapply(test[,1:23],as.factor)
+
+tab2 <-twogrps(train, gvar = "Efficacy")
+write.csv(tab2$Table,file="csv1")
+
+test <- as.data.frame(test)
+tab3 <-twogrps(test, gvar = "Efficacy")
+write.csv(tab3$Table,file="csv2")
+
+
+min_max_scale = function(x){
+  (x-min(x))/(max(x)-min(x))
+}
+
+data2 = train%>%
+  mutate_if(.predicate = is.numeric,
+            .funs = min_max_scale)%>%
+  as.data.frame()
+
+set.seed(123) #random number generator
+x <- data.matrix(data2[, -1])
+y <- data2[, 1]
+y<-as.numeric(unlist(y))
+#lasso
+lasso <- glmnet(x, y, family = "binomial",nlambda = 1000, alpha = 1)
+print(lasso)
+plot(lasso, xvar = "lambda", label = TRUE)
+
+tmp <- as_tibble(as.matrix(coef(lasso)), rownames = "coef") %>% 
+  pivot_longer(cols = -coef, 
+               names_to = "variable", 
+               names_transform = list(variable = parse_number), 
+               values_to = "value") %>% 
+  group_by(variable) %>% 
+  mutate(lambda = lasso$lambda[variable + 1], 
+         norm = sum(if_else(coef == "(Intercept)", 0, abs(value))))
+
+ggplot(tmp[-c(1:711),], aes(log(lambda),value,color=coef,acute=coef))+
+  geom_line(linewidth=1)+
+  labs(x="Log Lambda",y="Coefficients")+
+  theme_bw()
+
+lasso.cv = cv.glmnet(x, y,alpha = 1,nfolds =100,family="binomial")
+plot(lasso.cv)
+lasso.cv$lambda.min #minimum
+lasso.cv$lambda.1se #one standard error away
+coef(lasso.cv, s = "lambda.1se")
+
+elastic_net_cv <- cv.glmnet(x, y, alpha = 0, family = "binomial") 
+coef_elastic_net <- coef(elastic_net_cv, s = "lambda.1se")
+elastic_net_cv$lambda.min    
+elastic_net_cv$lambda.1se    
+lassov <- c("Efficacy","Fatigue","SF_36","FEV1_FVC","PSQI","IL_6","CRP","NEUTP")
+
+dat.train <- train[,lassov]
+dat.test <- test[,lassov]
+dat.train = dat.train%>%
+  mutate_if(.predicate = is.numeric,
+            .funs = min_max_scale)%>%
+  as.data.frame()
+dat.test = dat.test%>%
+  mutate_if(.predicate = is.numeric,
+            .funs = min_max_scale)%>%
+  as.data.frame()
+write.csv(dat.train,file="dat.train.csv")
+write.csv(dat.test,file="dat.test.csv")
+
+train$group <- 1
+test$group <- 0
+all <- rbind(train,test)
+tab2 <- twogrps(all[,-2], gvar = "group")
+write.csv(tab1$Table,file="csv")
+
+
+
+###logistics＋列线图
+library(corrplot) 
+library(glmnet) 
+library(caret) 
+library(CBCgrps)
+library(nortest)
+library(tidyverse)
+library(ggpubr)
+library(rms)
+library(pROC)
+mydata<-train
+attach(mydata) 
+dd<-datadist(mydata) 
+options(datadist='dd')
+fit0<-lrm(Efficacy ~ Fatigue+SF_36+FEV1_FVC+PSQI+IL_6+CRP+NEUTP, 
+          data = mydata, x = T, y = T) 
+fit0
+nom0 <- nomogram(fit0, fun = plogis,fun.at = c(.001,.01,.05,.5, .95, .99,.999),
+                 lp = T, funlabel = "Efficacy rate")  
+plot(nom0)
+gd<-predict(fit0, newdata = train,
+            se.fit = FALSE, dispersion = NULL, terms = NULL,
+            na.action = na.pass)
+gd2<-predict(fit0, newdata = test,
+             se.fit = FALSE, dispersion = NULL, terms = NULL,
+             na.action = na.pass)
+#ROC
+library(pROC)
+library(ggplot2)
+roc.list <- roc(train$Efficacy, gd)
+roc.list
+
+ci.auc(roc.list)
+g.list1 <- ggroc(roc.list, alpha = 1 ,size = 1,
+                 legacy.axes = TRUE,color="#1B90CF")
+g.list1+theme_update() + 
+  annotate(geom = "segment", x = 0, y = 0, xend =1, yend = 1,linetype=2)+
+  annotate("text", x = 0.7 , y = 0.20,
+           label = "AUC=0.8715",colour="#5d6174",size=8)+
+  ggtitle("ROC-train")
+
+roc.list <- roc(test$Efficacy, gd2)
+roc.list
+ci.auc(roc.list)
+g.list1 <- ggroc(roc.list, alpha = 1 ,size = 1,
+                 legacy.axes = TRUE,color="#1B90CF")
+g.list1+theme_update() + 
+  annotate(geom = "segment", x = 0, y = 0, xend =1, yend = 1,linetype=2)+
+  annotate("text", x = 0.7 , y = 0.20,
+           label = "AUC=0.7198",colour="#5d6174",size=8)+
+  ggtitle("ROC-test")
+
+prob_train <- plogis(gd)
+prob_test  <- plogis(gd2)
+
+pred_train <- ifelse(prob_train >= 0.5, 1, 0)
+pred_test  <- ifelse(prob_test  >= 0.5, 1, 0)
+
+pred_train <- factor(pred_train, levels = c(0, 1))
+pred_test  <- factor(pred_test, levels = c(0, 1))
+
+train$Efficacy <- factor(train$Efficacy, levels = c(0, 1))
+test$Efficacy  <- factor(test$Efficacy,  levels = c(0, 1))
+
+library(caret)
+
+confusion_train <- confusionMatrix(pred_train, train$Efficacy)
+print(confusion_train)
+
+confusion_test <- confusionMatrix(pred_test, test$Efficacy)
+print(confusion_test)
+
+logit_prob_train <- plogis(predict(fit0, newdata = train))
+trainroc_logit <- roc(train$Efficacy, logit_prob_train)
+logit_prob_test <- plogis(predict(fit0, newdata = test))
+testroc_logit <- roc(test$Efficacy, logit_prob_test)
+g <- g + geom_line(
+  data = ggroc(trainroc_logit)$data,
+  aes(x = 1 - specificity, y = sensitivity, color = "Logistic"),
+  size = 1
+)
+
+g <- g + geom_line(
+  data = ggroc(testroc_logit)$data,
+  aes(x = 1 - specificity, y = sensitivity, color = "Logistic"),
+  size = 1
+)
+
+
+
+library(data.table) 
+library(xgboost) 
+library(Matrix) 
+library(caTools)
+
+X_train <- dat_train[, -1]
+y_train <- dat_train[, 1]
+
+dtrain <- xgb.DMatrix(data = as.matrix(X_train), label = dat_train$Efficacy)
+params <- list(objective = "binary:logistic", eval_metric = "logloss", eta = 0.05, max_depth = 2)
+nrounds <- 100
+xgb_model_final <- xgboost(params = params, data = dtrain, nrounds = nrounds)
+
+train_predictions <- predict(xgb_model_final, newdata = dtrain)
+train_predictions1 <- ifelse(train_predictions > 0.5,1,0)
+
+accuracy <- mean(train_predictions1 == y_train)
+print(paste(accuracy))
+
+
+X_test <- dat_test[, -1]
+y_test <- as.factor(dat_test$Efficacy)
+
+dtest <- xgb.DMatrix(data = as.matrix(X_test))
+test_predictions <- predict(xgb_model_final, newdata = dtest)
+test_predictions1 <- ifelse(test_predictions > 0.5,1,0)
+
+accuracy <- mean(test_predictions1 == y_test)
+print(paste(accuracy))
+
+library(caret)
+train_predictions1 <- as.factor(train_predictions1)
+conf_matrix <- confusionMatrix(train_predictions1, train$Efficacy)
+conf_matrix
+
+test_predictions1 <- as.factor(test_predictions1)
+conf_matrix <- confusionMatrix(test_predictions1, test$Efficacy)
+conf_matrix
+
+
+library(pROC)
+train_predictions <- predict(xgb_model_final, newdata = dtrain)
+
+roc.list1 <- roc(train$Efficacy, train_predictions)
+roc.list1
+ci.auc(roc.list1)
+g.list1 <- ggroc(roc.list1, alpha = 1 ,size = 1,
+                 legacy.axes = TRUE,color="#1B90CF")
+g.list1+theme_update() + 
+  annotate(geom = "segment", x = 0, y = 0, xend =1, yend = 1,linetype=2)+
+  annotate("text", x = 0.7 , y = 0.20,
+           label = "AUC=0.9807",colour="#5d6174",size=8)+
+  ggtitle("ROC-train")
+
+test_predictions <- predict(xgb_model_final, newdata = dtest)
+roc.list2 <- roc(test$Efficacy, test_predictions)
+roc.list2
+ci.auc(roc.list2)
+g.list2 <- ggroc(roc.list2, alpha = 1 ,size = 1,
+                 legacy.axes = TRUE,color="#1B90CF")
+g.list2+theme_update() +
+  annotate(geom = "segment", x = 0, y = 0, xend =1, yend = 1,linetype=2)+
+  annotate("text", x = 0.7 , y = 0.20,
+           label = "AUC=0.6154",colour="#5d6174",size=8)+
+  ggtitle("ROC-test")
+
+library(caret)
+library(pROC)
+library(ggplot2)
+library(lattice)
+
+traindata <- read.csv("dat.train.csv")
+testdata <- read.csv("dat.test.csv")
+
+for(i in c(1)){
+  traindata[,i] <- factor(traindata[,i])
+  testdata[,i] <- factor(testdata[,i])
+}
+
+skimr::skim(traindata)
+skimr::skim(testdata)
+
+library(nnet)
+
+form_cls_nnet <- as.formula(
+  paste0("Efficacy ~ ", 
+         paste(colnames(traindata)[-1], collapse = " + "))
+)
+form_cls_nnet
+
+set.seed(42)
+fit_nnet_cls <- nnet(
+  form_cls_nnet,
+  data = traindata,
+  size = 10,
+  linout = F,
+  decay = 0.1,
+  maxit = 2000
+)
+
+trainpredprob_nnet <- 
+  predict(fit_nnet_cls, newdata = traindata)[,1]
+trainroc_nnet <- 
+  roc(response = traindata$Efficacy, 
+      predictor = trainpredprob_nnet,
+      levels = c("0", "1"),
+      direction = "<") 
+auc(trainroc_nnet)
+ci.auc(trainroc_nnet)
+
+plot(trainroc_nnet, 
+     print.auc = TRUE, 
+     print.thres = T,
+     legacy.axes = T,
+     las = 1,
+     main = "ROC on Traindata")
+
+trainpredlab_nnet <- 
+  as.factor(ifelse(trainpredprob_nnet > bestp_nnet, "1", "0"))
+
+traincm_nnet <- confusionMatrix(data = trainpredlab_nnet, 
+                reference = traindata$Efficacy, 
+                positive = "1",
+                mode = "everything") 
+traincm_nnet
+
+
+testpredprob_nnet <- 
+  predict(fit_nnet_cls, newdata = testdata)[,1]
+
+testpredlab_nnet <- 
+  as.factor(ifelse(testpredprob_nnet > bestp_nnet, "1", "0"))
+
+testcm_nnet <- confusionMatrix(data = testpredlab_nnet, 
+                reference = testdata$Efficacy, 
+                positive = "1",
+                mode = "everything") 
+testcm_nnet
+
+testroc_nnet <- 
+  roc(response = testdata$Efficacy, 
+      predictor = testpredprob_nnet,
+      levels = c("0", "1"),
+      direction = "<") 
+auc(testroc_nnet)
+ci.auc(testroc_nnet)
+
+set.seed(42) 
+fit_rf_cls <- randomForest(
+  x = traindata[, -1],
+  y = traindata$Efficacy,
+  ntree = 500, 
+  mtry = 6, 
+  nodesize = 35,
+  importance = T 
+)
+
+
+trainpredprob_rf <- 
+  predict(fit_rf_cls, newdata = traindata, type = "prob")
+# 训练集ROC
+trainroc_rf <- roc(response = traindata$Efficacy,
+                   predictor = trainpredprob_rf[, 2], #
+                   levels = c("0", "1"),
+                   direction = "<")
+auc(trainroc_rf)
+ci.auc(trainroc_rf)
+
+
+plot(trainroc_rf, 
+     print.auc = TRUE, 
+     print.thres = T,
+     legacy.axes = T,
+     las = 1,
+     main = "ROC on Traindata")
+
+trainpredlab_rf <- as.factor(
+  ifelse(trainpredprob_rf[, 2] > bestp_rf, "1", "0")
+)
+
+traincm_rf <- confusionMatrix(data = trainpredlab_RF, 
+                reference = traindata$Efficacy,
+                positive = "1",
+                mode = "everything") 
+traincm_rf
+
+
+testpredprob_rf <- predict(fit_rf_cls, newdata = testdata, type = "prob")
+
+testpredlab_rf <- as.factor(
+  ifelse(testpredprob_rf[, 2] > bestp_rf, "1", "0")
+)
+
+testcm_rf <- confusionMatrix(data = testpredlab_rf, 
+                reference = testdata$Efficacy,
+                positive = "1",
+                mode = "everything") 
+testcm_rf
+
+testroc_rf <- roc(response = testdata$Efficacy,
+                  predictor = testpredprob_rf[, 2], 
+                  levels = c("0", "1"),
+                  direction = "<")
+auc(testroc_rf)
+ci.auc(testroc_rf)
+
+
+plot(trainroc_rf, 
+     print.auc = T, 
+     legacy.axes = T,
+     las = 1,
+     col = "black", 
+     main = "ROC")
+plot(testroc_rf, 
+     print.auc = T, 
+     print.auc.y = 0.4,
+     las = 1,
+     add = T, 
+     col = "red")
+legend("bottomright", 
+       legend = c("traindata", "testdata"),
+       col = c("black", "red"), 
+       lwd = 2, 
+       cex = 0.9)
+
+form_cls_svm <- as.formula(
+  paste0("Efficacy ~ ",
+         paste(colnames(traindata)[-1], collapse = " + "))
+)
+form_cls_svm
+
+fit_svm_cls <- svm(form_cls_svm, 
+                   data = traindata, 
+                   kernel = "radia",
+                   cost = 1,
+                   gamma = 0.1,
+                   probability = T)
+
+fit_svm_cls
+
+trainpred_svm <- 
+  predict(fit_svm_cls, newdata = traindata, probability = T)
+trainpredprob_svm <- attr(trainpred_svm, "probabilities")
+# 训练集ROC
+trainroc_svm <- roc(response = traindata$Efficacy,
+                    predictor = trainpredprob_svm[, 1], 
+                    levels = c("0", "1"),
+                    direction = "<")
+auc(trainroc_svm)
+ci.auc(trainroc_svm)
+
+
+plot(trainroc_svm, 
+     print.auc = TRUE, 
+     print.thres = T,
+     legacy.axes = T,
+     las = 1,
+     main = "ROC on Traindata")
+
+
+trainpredlab_svm <- as.factor(
+  ifelse(trainpredprob_svm[, 1] > bestp_svm, "1", "0")
+)
+
+traincm_svm <- confusionMatrix(data = trainpredlab_svm, 
+                reference = traindata$Efficacy,
+                positive = "1",
+                mode = "everything") 
+traincm_svm
+
+
+testpred_svm <- 
+  predict(fit_svm_cls, newdata = testdata, probability = T)
+testpredprob_svm <- attr(testpred_svm, "probabilities")
+
+testpredlab_svm <- as.factor(
+  ifelse(testpredprob_svm[, 1] > bestp_svm, "1", "0")
+)
+testcm_svm <- confusionMatrix(data = testpredlab_svm, 
+                reference = testdata$Efficacy,
+                positive = "1",
+                mode = "everything") 
+testcm_svm
+
+testroc_svm <- roc(response = testdata$Efficacy,
+                   predictor = testpredprob_svm[, ], 
+                   levels = c("0", "1"),
+                   direction = "<")
+auc(testroc_svm)
+ci.auc(testroc_svm)
+
+
+set.seed(2) 
+fit_knn_cls <- train.kknn(
+  Efficacy ~ .,
+  data = traindata,
+  ks = seq(5, 2, by = 5),
+  distance = 2,
+  kernel = c("rectngular")
+)
+
+trainpredprob_knn <- 
+  predict(fit_knn_cls, newdata = traindata, type = "prob")
+trainroc_knn <- roc(response = traindata$Efficacy,
+                    predictor = trainpredprob_knn[, 2], 
+                    levels = c("0", "1"),
+                    direction = "<")
+auc(trainroc_knn)
+ci.auc(trainroc_knn)
+
+plot(trainroc_knn, 
+     print.auc = TRUE, 
+     print.thres = T,
+     legacy.axes = T,
+     las = 1,
+     main = "ROC on Traindata")
+
+
+trainpredlab_knn <- as.factor(
+  ifelse(trainpredprob_knn[, 2] > bestp_knn, "1", "0")
+)
+traincm_knn <- confusionMatrix(data = trainpredlab_knn, 
+                reference = traindata$Efficacy,
+                positive = "1",
+                mode = "everything") 
+traincm_knn
+
+testpredprob_knn <- 
+  predict(fit_knn_cls, newdata = testdata)
+testpredlab_knn <- as.factor(
+  ifelse(testpredprob_knn[, 2] > bestp_knn, "1", "0")
+)
+testcm_knn <- confusionMatrix(data = testpredlab_knn, 
+                reference = testdata$Efficacy,
+                positive = "1",
+                mode = "everything") 
+testcm_knn
+
+testroc_knn <- roc(response = testdata$Efficacy,
+                   predictor = testpredprob_knn[, 2], 
+                   levels = c("0", "1"),
+                   direction = "<")
+auc(testroc_knn)
+ci.auc(testroc_knn)
+bestp_knn <- testroc_knn$thresholds[
+  which.max(testroc_knn$sensitivities + testroc_knn$specificities - 1)
+]
+bestp_knn
+
+g_roc_knn <- ggroc(testroc_knn, alpha = 1, size = 1, legacy.axes = TRUE, color = "#1B90CF")
+
+g_roc_knn + theme_update() + 
+  annotate(geom = "segment", x = 0, y = 0, xend = 1, yend = 1, linetype = 2, color = "gray") + 
+  annotate("text", x = 0.7, y = 0.2, label = paste0("AUC = ", round(auc(testroc_knn), 4)), 
+           colour = "#5d6174", size = 8) + 
+  ggtitle("ROC on Testdata (KNN)")
+
+plot(trainroc_knn, 
+     print.auc = T, 
+     legacy.axes = T,
+     las = 1,
+     col = "black", 
+     main = "KNN——ROC")
+plot(testroc_knn, 
+     print.auc = T, 
+     print.auc.y = 0.4,
+     las = 1,
+     add = T, 
+     col = "red")
+legend("bottomright", 
+       legend = c("traindata", "testdata"),
+       col = c("black", "red"), 
+       lwd = 2, 
+       cex = 0.9)
+
+sapply(
+  list("nnet" = testcm_nnet, 
+       "rf" = testcm_rf,
+       "svm" = testcm_svm, 
+       "knn" = testcm_knn), 
+  "[[",
+  "overall"
+)
+
+sapply(
+  list("nnet" = testcm_nnet, 
+       "rf" = testcm_rf,
+       "svm" = testcm_svm, 
+       "knn" = testcm_knn), 
+  "[[",
+  "byClass"
+)
+
+plot(testroc_nnet, 
+     print.auc = T, 
+     legacy.axes = T,
+     las = 1,
+     col = "black", 
+     main = "ROC")
+plot(testroc_rf, 
+     print.auc = T, 
+     print.auc.y = 0.45,
+     las = 1,
+     add = T, 
+     col = "red")
+plot(testroc_svm, 
+     print.auc = T, 
+     print.auc.y = 0.4,
+     las = 1,
+     add = T, 
+     col = "blue")
+plot(testroc_knn, 
+     print.auc = T, 
+     print.auc.y = 0.35,
+     las = 1,
+     add = T, 
+     col = "green")
+legend("bottomright", 
+       legend = c("Nnet", "RF", "SVM", "KNN"),
+       col = c("black", "red", "blue", "green"), 
+       lwd = 2, 
+       cex = 0.9)
+
+#train
+library(ggplot2)
+library(pROC)
+g <- ggplot()
+
+roc.list1 <- roc(train$Efficacy, train_predictions)
+g <- g + geom_line(data = ggroc(roc.list1)$data, aes(x = 1 - specificity, y = sensitivity, color = "XGBoost"), size = 1)
+ 
+g <- g + geom_line(data = ggroc(trainroc_nnet)$data, aes(x = 1 - specificity, y = sensitivity, color = "NN"), size = 1)
+
+g <- g + geom_line(data = ggroc(trainroc_rf)$data, aes(x = 1 - specificity, y = sensitivity, color = "RF"), size = 1)
+
+g <- g + geom_line(data = ggroc(trainroc_svm)$data, aes(x = 1 - specificity, y = sensitivity, color = "SVM"), size = 1)
+
+g <- g + geom_line(data = ggroc(trainroc_knn)$data, aes(x = 1 - specificity, y = sensitivity, color = "KNN"), size = 1)
+
+g <- g + geom_line(
+  data = ggroc(trainroc_logit)$data,
+  aes(x = 1 - specificity, y = sensitivity, color = "Logistic"),
+  size = 1
+)
+
+g <- g + geom_abline(linetype = "dashed", color = "gray")
+
+g <- g + 
+  scale_color_manual(
+    name = "Model", 
+    values = c(
+      "XGBoost" = "#D62728",  
+      "NN"      = "#1F77B4",  
+      "RF"      = "#FF7F0E",  
+      "SVM"     = "#2CA02C",  
+      "KNN"     = "#E377C2",   
+      "Logistic" = "#9467BD"
+    )
+  ) +
+  labs(
+    x = "1 - Specificity", 
+    y = "Sensitivity", 
+    title = "Combined ROC Curves"
+  )
+
+g <- g + theme_minimal() +
+  theme(legend.position = "right")
+
+  
+  roc.list1 <- roc(test$Efficacy, test_predictions)
+  g <- g + geom_line(data = ggroc(roc.list1)$data, aes(x = 1 - specificity, y = sensitivity, color = "XGBoost"), size = 1)
+  
+  g <- g + geom_line(data = ggroc(testroc_nnet)$data, aes(x = 1 - specificity, y = sensitivity, color = "NN"), size = 1)
+  
+  g <- g + geom_line(data = ggroc(testroc_rf)$data, aes(x = 1 - specificity, y = sensitivity, color = "RF"), size = 1)
+  
+  g <- g + geom_line(data = ggroc(testroc_svm)$data, aes(x = 1 - specificity, y = sensitivity, color = "SVM"), size = 1)
+  
+  g <- g + geom_line(data = ggroc(testroc_knn)$data, aes(x = 1 - specificity, y = sensitivity, color = "KNN"), size = 1)
+  
+  g <- g + geom_line(
+    data = ggroc(testroc_logit)$data,
+    aes(x = 1 - specificity, y = sensitivity, color = "Logistic"),
+    size = 1
+  )
+
+  g <- g + geom_abline(linetype = "dashed", color = "gray")
+  
+  g <- g + 
+    scale_color_manual(
+      name = "Model", 
+      values = c(
+        "XGBoost" = "#D62728",  
+        "NN"      = "#1F77B4",  
+        "RF"      = "#FF7F0E",  
+        "SVM"     = "#2CA02C",  
+        "KNN"     = "#E377C2",   
+        "Logistic" = "#9467BD"
+      )
+    ) +
+    labs(
+      x = "1 - Specificity", 
+      y = "Sensitivity", 
+      title = "Combined ROC Curves"
+    )
+  
+  g <- g + theme_minimal() +
+    theme(legend.position = "right")
+
+
+library(iml)
+
+predictor <- Predictor$new(
+  model = fit0,
+  data = mydata[, c("Fatigue","SF_36","FEV1_FVC","PSQI","IL_6","CRP","NEUTP")],
+  y = mydata$Efficacy,
+  predict.fun = function(object, newdata) {
+    plogis(predict(object, newdata = newdata))
+  },
+  type = "prob"
+)
+shap <- Shapley$new(predictor, x.interest = mydata[1, c("Fatigue","SF_36","FEV1_FVC","PSQI","IL_6","CRP","NEUTP")])
+
+plot(shap)
+
+shap_df <- shap$results  
+
+library(ggplot2)
+
+ggplot(shap_df, aes(x = reorder(feature, phi), y = phi, fill = phi > 0)) +
+  geom_col(width = 0.6, alpha = 0.9, show.legend = FALSE) +
+  coord_flip() +
+  geom_text(aes(label = round(phi, 3)), hjust = ifelse(shap_df$phi > 0, -0.1, 1.1), 
+            size = 4, color = "black") +
+  scale_fill_manual(values = c("TRUE" = "#E69F00", "FALSE" = "#56B4E9")) +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "SH",
+    x = "B",
+    y = "S"
+  ) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    axis.text.y = element_text(size = 12),
+    axis.text.x = element_text(size = 12)
+  )
+
+
+library(fastshap)
+
+logit_predict <- function(object, newdata) {
+  plogis(predict(object, newdata = newdata))
+}
+
+shap_values <- fastshap::explain(
+  object = fit0,
+  X = mydata[, c("Fatigue","SF_36","FEV1_FVC","PSQI","IL_6","CRP","NEUTP")],
+  pred_wrapper = logit_predict,
+  nsim = 100  
+)
+
+
+head(shap_values)
+
+library(ggplot2)
+library(reshape2)
+
+shap_long <- melt(shap_values)
+colnames(shap_long) <- c("Observation", "Variable", "SHAP")
+
+ggplot(shap_long, aes(x = reorder(Variable, SHAP, median), y = SHAP)) +
+  geom_violin(fill = "#69b3a2") +
+  geom_boxplot(width = 0.1, outlier.shape = NA) +
+  coord_flip() +
+  labs(title = "SHAP values (Logistic Model)",
+       x = "Variables",
+       y = "SHAP value") +
+  theme_minimal()
+
+ggplot(shap_long, aes(x = reorder(Variable, SHAP, median), y = SHAP)) +
+  # Violin plot with transparent fill and edge color
+  geom_violin(aes(fill = Variable), width = 1, alpha = 0.5, color = NA) +
+  
+  geom_boxplot(width = 0.15, outlier.shape = NA, alpha = 0.8, color = "black") +
+  
+  coord_flip() +
+  
+  scale_fill_brewer(palette = "Set2") +
+
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "none",
+    axis.title.y = element_blank(),
+    axis.title.x = element_text(size = 14, face = "bold"),
+    axis.text.y = element_text(size = 13),
+    axis.text.x = element_text(size = 12),
+    plot.title = element_text(size = 16, face = "bold", hjust = 0.5)
+  ) +
+
+
+  labs(
+    title = "SHAP（Logistic）",
+    x = "bianliang",
+    y = "SHAP"
+  )
+
+library(dplyr)
+library(ggplot2)
+
+shap_summary <- shap_long %>%
+  group_by(Variable) %>%
+  summarise(mean_abs_shap = mean(abs(SHAP))) %>%
+  arrange(mean_abs_shap)
+
+shap_summary <- shap_summary %>%
+  mutate(order = row_number())
+
+ggplot(shap_summary, aes(x = reorder(Variable, mean_abs_shap), y = mean_abs_shap, fill = order)) +
+  geom_col(width = 0.6) +
+  coord_flip() +
+  scale_fill_gradient(low = "#a6cee3", high = "#1f78b4") +  
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "pingjun SHAP",
+    x = "bianliang",
+    y = "SHAP"
+  ) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    axis.text.y = element_text(size = 12),
+    axis.text.x = element_text(size = 12),
+    legend.position = "none"  
+  )
+
+
+library(ggplot2)
+
+feature <- "IL_6"
+
+shap_dep <- data.frame(
+  FeatureValue = mydata[[feature]],
+  SHAP = shap_values[, feature]
+)
+
+ggplot(shap_dep, aes(x = FeatureValue, y = SHAP)) +
+  
+  geom_jitter(alpha = 0.6, width = 0.1, color = "#2C7BB6", size = 2) +
+  
+  geom_smooth(method = "loess", se = TRUE, color = "#D7191C", fill = "#FDAE61", size = 1.2, alpha = 0.3) +
+  
+
+  theme_minimal(base_size = 15) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5, size = 18),
+    axis.title = element_text(face = "bold"),
+    axis.text = element_text(size = 12)
+  ) +
+  labs(
+    title = paste("SHAP Dependence Plot:", feature),
+    x = paste(feature),
+    y = "SHAP"
+  )
+
+feature <- "IL_6"
+
+shap_dep <- data.frame(
+  FeatureValue = mydata[[feature]],
+  SHAP = shap_values[, feature]
+)
+
+library(ggplot2)
+
+ggplot(shap_dep, aes(x = FeatureValue, y = SHAP)) +
+  geom_point(alpha = 0.6, color = "#1f78b4") +
+  geom_smooth(method = "loess", se = FALSE, color = "#e31a1c") +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = paste("SHAP Dependence Plot:", feature),
+    x = paste(feature),
+    y = "SHAP "
+  )
